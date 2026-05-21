@@ -1,17 +1,17 @@
-import { chromium } from "playwright-extra";
-import StealthPlugin from "puppeteer-extra-plugin-stealth";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import "dotenv/config";
-import type { Browser, BrowserContext, Page } from "playwright";
 import chalk from "chalk";
 import cliProgress from "cli-progress";
+import "dotenv/config";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import type { Browser, BrowserContext, Page } from "playwright";
+import { chromium } from "playwright-extra";
+import StealthPlugin from "puppeteer-extra-plugin-stealth";
 
 // ── 1. Stealth: registrar plugin anti-detección ──
 chromium.use(StealthPlugin());
 
 // ── Proxy rotativo (Scrape.do) ──
 const PROXY_SERVER = "http://proxy.scrape.do:8080";
-const PROXY_TOKEN = process.env["SCRAPE_DO_TOKEN"] ?? "";
+const PROXY_TOKEN = process.env["SCRAPE_TOKEN"] ?? "";
 
 // ── Concurrencia: slots paralelos (límite del proxy) ──
 const MAX_CONCURRENCIA = 5;
@@ -35,7 +35,8 @@ const paginasCategoria = [
   "https://www.epublibre.org/autor/index/6774",
   "https://www.epublibre.org/autor/index/28325",
   "https://www.epublibre.org/autor/index/8324",
-  "https://www.epublibre.org/autor/index/158"
+  "https://www.epublibre.org/autor/index/158",
+  "https://www.epublibre.org/autor/index/1476"
 ];
 
 // ── 2. Rotación de User-Agents ──
