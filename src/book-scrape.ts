@@ -5,6 +5,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { chromium } from "playwright-extra";
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
+import { createFsAdapter } from "./adapters/fs.js";
+import { createMagnetStore } from "./magnet-store.js";
+import type { MagnetStats, MagnetStore } from "./types.js";
 
 // ── 1. Stealth: registrar plugin anti-detección ──
 chromium.use(StealthPlugin());
@@ -36,7 +39,7 @@ const paginasCategoria = [
   "https://www.epublibre.org/autor/index/28325",
   "https://www.epublibre.org/autor/index/8324",
   "https://www.epublibre.org/autor/index/158",
-  "https://www.epublibre.org/autor/index/1476"
+  "https://www.epublibre.org/autor/index/1476",
 ];
 
 // ── 2. Rotación de User-Agents ──
@@ -96,11 +99,11 @@ async function crearPool(
 // ── Estado de progreso resumible ──
 interface ProgresoCategoria {
   enlacesDetalle: string[];
-  procesados: Record<string, string | null>; // url → magnet encontrado o null
+  procesados: Record<string, string | null>;
 }
 interface ProgresoEstado {
   categorias: Record<string, ProgresoCategoria>;
-  urlsGlobales: Record<string, string | null>; // caché global cross-categoría
+  urlsGlobales: Record<string, string | null>;
 }
 
 function cargarProgreso(): ProgresoEstado {
@@ -114,7 +117,6 @@ function cargarProgreso(): ProgresoEstado {
         urlsGlobales: data.urlsGlobales ?? {},
       };
 
-      // Migración: construir urlsGlobales desde categorías existentes si está vacío
       if (
         Object.keys(estado.urlsGlobales).length === 0 &&
         Object.keys(estado.categorias).length > 0
@@ -124,7 +126,6 @@ function cargarProgreso(): ProgresoEstado {
         }
       }
 
-      // Limpiar nulls: los fallos anteriores NO se saltan, se reintentan
       for (const url of Object.keys(estado.urlsGlobales)) {
         if (estado.urlsGlobales[url] === null) {
           delete estado.urlsGlobales[url];
@@ -154,39 +155,19 @@ function guardarProgreso(estado: ProgresoEstado): void {
   }
 }
 
-// ── Contadores de sesión ──
-let magnetsIniciales = 0;
-let magnetsNuevos = 0;
-let magnetsDuplicados = 0;
-let urlsReutilizadas = 0;
-
-// ── Guardado incremental, ordenado y sin duplicados ──
-const magnetsSet = new Set<string>(
-  existsSync(ARCHIVO_SALIDA)
-    ? readFileSync(ARCHIVO_SALIDA, "utf-8")
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean)
-    : [],
-);
-magnetsIniciales = magnetsSet.size;
-
-function mostrarResumen(): void {
+// ── Resumen de sesión (pura: toma stats, imprime) ──
+function mostrarResumen(s: MagnetStats): void {
   const separador = chalk.gray("─".repeat(42));
   console.log(`\n${separador}`);
   console.log(chalk.bold.white("  RESUMEN DE SESIÓN"));
   console.log(separador);
-  console.log(chalk.blue(`  ℹ  Existentes antes      : ${magnetsIniciales}`));
-  console.log(chalk.green(`  ✔  Nuevos agregados       : ${magnetsNuevos}`));
-  console.log(
-    chalk.yellow(`  ⏭  Duplicados omitidos    : ${magnetsDuplicados}`),
-  );
-  console.log(
-    chalk.magenta(`  ⏩ Reutilizadas (caché)    : ${urlsReutilizadas}`),
-  );
-  console.log(chalk.white(`  📦 Total en archivo       : ${magnetsSet.size}`));
+  console.log(chalk.blue(`  ℹ  Existentes antes      : ${s.initial}`));
+  console.log(chalk.green(`  ✔  Nuevos agregados       : ${s.added}`));
+  console.log(chalk.yellow(`  ⏭  Duplicados omitidos    : ${s.duplicated}`));
+  console.log(chalk.magenta(`  ⏩ Reutilizadas (caché)    : ${s.reused}`));
+  console.log(chalk.white(`  📦 Total en archivo       : ${s.total}`));
   console.log(separador);
-  if (magnetsNuevos > 0) {
+  if (s.added > 0) {
     console.log(
       chalk.bold.green(
         `\n  ✔ Guardados en "${ARCHIVO_SALIDA}" (ordenados alfabéticamente)\n`,
@@ -197,26 +178,6 @@ function mostrarResumen(): void {
       chalk.bold.yellow("\n  ⚠  No se agregó ningún enlace nuevo.\n"),
     );
   }
-}
-
-function flushMagnets(): void {
-  const ordenados = [...magnetsSet].sort((a, b) => a.localeCompare(b));
-  try {
-    writeFileSync(ARCHIVO_SALIDA, ordenados.join("\n") + "\n", "utf-8");
-  } catch (err) {
-    console.error(`    ⚠️ Error al escribir ${ARCHIVO_SALIDA}:`, err);
-  }
-}
-
-function guardarMagnet(magnet: string): boolean {
-  if (magnetsSet.has(magnet)) {
-    magnetsDuplicados++;
-    return false;
-  }
-  magnetsSet.add(magnet);
-  magnetsNuevos++;
-  flushMagnets();
-  return true;
 }
 
 // ── Extraer magnet de una URL de detalle (con reintentos) ──
@@ -256,6 +217,7 @@ async function procesarConConcurrencia(
   urls: string[],
   estado: ProgresoEstado,
   urlCategoria: string,
+  store: MagnetStore,
 ): Promise<void> {
   let indice = 0;
   const cat = estado.categorias[urlCategoria]!;
@@ -284,22 +246,35 @@ async function procesarConConcurrencia(
 
       const magnet = await extraerMagnet(slot, url);
 
-      // Solo persistir como completado si se encontró el magnet.
-      // Si es null (fallo), NO guardar en progreso para que se reintente.
-      if (magnet !== null) {
-        cat.procesados[url] = magnet;
-        estado.urlsGlobales[url] = magnet;
-        guardarProgreso(estado);
-      }
-
       barra.increment();
 
       if (magnet) {
-        const nuevo = guardarMagnet(magnet);
+        let nuevo = false;
+        try {
+          nuevo = store.add(magnet);
+        } catch {
+          process.stdout.write(
+            chalk.red(`\n    ⚠ Error al escribir ${ARCHIVO_SALIDA}, reintentando...\n`),
+          );
+          try {
+            store.flush();
+          } catch {
+            process.stdout.write(
+              chalk.red(`    ✘ Fallo crítico al escribir ${ARCHIVO_SALIDA}\n`),
+            );
+          }
+          nuevo = true;
+        }
+
+        // Solo guardar progreso si el magnet se persistió bien
+        cat.procesados[url] = magnet;
+        estado.urlsGlobales[url] = magnet;
+        guardarProgreso(estado);
+
         if (nuevo) {
           process.stdout.write(
             chalk.green(
-              `\n    ✔ Magnet #${magnetsSet.size} guardado — ${url}\n`,
+              `\n    ✔ Magnet #${store.stats().total} guardado — ${url}\n`,
             ),
           );
         } else {
@@ -323,10 +298,13 @@ async function procesarConConcurrencia(
   console.log(chalk.bold.magenta("║     📚 Book Scrapper v2      ║"));
   console.log(chalk.bold.magenta("╚══════════════════════════════╝\n"));
 
-  if (magnetsIniciales > 0) {
+  const store = createMagnetStore(createFsAdapter(), ARCHIVO_SALIDA);
+  const statsIniciales = store.stats();
+
+  if (statsIniciales.initial > 0) {
     console.log(
       chalk.blue(
-        `ℹ  ${magnetsIniciales} enlaces ya existentes en "${ARCHIVO_SALIDA}"`,
+        `ℹ  ${statsIniciales.initial} enlaces ya existentes en "${ARCHIVO_SALIDA}"`,
       ),
     );
   }
@@ -339,9 +317,13 @@ async function procesarConConcurrencia(
     console.log(
       chalk.yellow("\n\n⚠  Interrumpido. Guardando progreso y saliendo..."),
     );
-    flushMagnets();
+    try {
+      store.flush();
+    } catch {
+      /* no podemos hacer mucho */
+    }
     guardarProgreso(estado);
-    mostrarResumen();
+    mostrarResumen(store.stats());
     if (browserRef) await browserRef.close().catch(() => {});
     process.exit(0);
   });
@@ -371,7 +353,6 @@ async function procesarConConcurrencia(
         chalk.bold(`\n📂 Categoría: ${chalk.underline(urlCategoria)}`),
       );
 
-      // ── Reutilizar URLs de detalle cacheadas (evita re-scraping) ──
       let catProgreso = estado.categorias[urlCategoria];
       let enlacesDetalle: string[];
 
@@ -416,7 +397,6 @@ async function procesarConConcurrencia(
             .filter((url): url is string => !!url);
         });
 
-        // Persistir URLs de detalle para no repetir este scraping
         estado.categorias[urlCategoria] = {
           enlacesDetalle,
           procesados: {},
@@ -425,9 +405,6 @@ async function procesarConConcurrencia(
         guardarProgreso(estado);
       }
 
-      // ── URLs ya completadas con éxito en esta categoría (ejecuciones anteriores) ──
-      // ── URLs completadas con éxito en OTRA categoría (caché global cross-categoría) ──
-      // Nota: los null (fallos) nunca se guardan, así que siempre vuelven a intentarse.
       const desdeCache = enlacesDetalle.filter(
         (url) =>
           !(url in catProgreso!.procesados) &&
@@ -435,14 +412,12 @@ async function procesarConConcurrencia(
           estado.urlsGlobales[url] !== null,
       );
 
-      // ── URLs que aún no se han completado con éxito en ningún lado ──
       const pendientes = enlacesDetalle.filter(
         (url) =>
           !(url in catProgreso!.procesados) &&
           !(url in estado.urlsGlobales),
       );
 
-      // Aplicar caché cross-categoría sin hacer ninguna request al proxy
       if (desdeCache.length > 0) {
         console.log(
           chalk.magenta(
@@ -450,10 +425,9 @@ async function procesarConConcurrencia(
           ),
         );
         for (const url of desdeCache) {
-          const magnet = estado.urlsGlobales[url]!; // garantizado non-null por el filtro
+          const magnet = estado.urlsGlobales[url]!;
           catProgreso!.procesados[url] = magnet;
-          urlsReutilizadas++;
-          guardarMagnet(magnet);
+          store.add(magnet, { stat: "cache" });
         }
         guardarProgreso(estado);
       }
@@ -478,17 +452,27 @@ async function procesarConConcurrencia(
         ),
       );
 
-      await procesarConConcurrencia(pool, pendientes, estado, urlCategoria);
+      await procesarConConcurrencia(
+        pool,
+        pendientes,
+        estado,
+        urlCategoria,
+        store,
+      );
     }
 
     for (const { context } of pool) {
       await context.close();
     }
 
-    mostrarResumen();
+    mostrarResumen(store.stats());
   } catch (error) {
     console.error(chalk.red("\n✘ Error general:"), error);
-    flushMagnets();
+    try {
+      store.flush();
+    } catch {
+      /* último intento */
+    }
     guardarProgreso(estado);
   } finally {
     await browser.close();

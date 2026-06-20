@@ -1,0 +1,20 @@
+export interface IoAdapter {
+  read(path: string): string | null;
+  write(path: string, data: string): void;
+}
+
+export interface MagnetStats {
+  readonly initial: number;
+  readonly added: number;
+  readonly duplicated: number;
+  readonly reused: number;
+  readonly total: number;
+}
+
+export type StatKind = "scraped" | "cache";
+
+export interface MagnetStore {
+  add(magnet: string, opts?: { stat?: StatKind }): boolean;
+  flush(): void;
+  stats(): Readonly<MagnetStats>;
+}

@@ -6,12 +6,13 @@
 - Copy/verify `.env` has `SCRAPE_TOKEN` for the scrape.do proxy
 
 ## Run
-- `npx ts-node book-scrape.ts`
+- `npx tsx src/book-scrape.ts`
 
 ## Key details
 - **ESM** (`"type": "module"` in package.json) — use `import`/`export` syntax, not `require`
-- **No build step** — ts-node runs TypeScript directly via `tsconfig.json`
+- **No build step** — `tsx` runs TypeScript directly via `tsconfig.json`
 - **No tests, no lint, no CI** configured
+- Source code under `src/`: `book-scrape.ts` (orchestrator), `magnet-store.ts` (dedup + persistence), `adapters/fs.ts` (filesystem adapter)
 - The script scrapes magnet links from epublibre.org author pages using Playwright + Stealth plugin through a rotating proxy
 - It is resumable: progress persists in `progreso.json`, output accumulates in `enlaces_torrent.txt` (alphabetically sorted, deduplicated)
 - Ctrl+C triggers graceful shutdown with progress save
