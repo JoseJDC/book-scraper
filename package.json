@@ -1,15 +1,17 @@
 {
-  "name": "bookscrapper",
+  "name": "book-scraper",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Scrapes magnet links from epublibre.org author pages",
+  "type": "module",
   "scripts": {
+    "start": "tsx src/main.ts",
+    "dev": "tsx watch src/main.ts",
+    "typecheck": "tsc --noEmit",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "module",
   "dependencies": {
     "@types/cli-progress": "^3.11.6",
     "chalk": "^5.6.2",
@@ -21,7 +23,6 @@
   },
   "devDependencies": {
     "@types/node": "^25.5.2",
-    "ts-node": "^10.9.2",
     "tsx": "^4.22.3",
     "typescript": "^6.0.2"
   }
