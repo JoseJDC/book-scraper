@@ -1,4 +1,3 @@
-import chalk from "chalk";
 import { chromium } from "playwright-extra";
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
 import { createFsAdapter } from "./adapters/fs.js";
@@ -8,7 +7,16 @@ import { config } from "./config.js";
 import { createBrowserPool } from "./browser-pool.js";
 import { extractMagnet, extractDetailUrls, randomDelay } from "./scraper.js";
 import { runParallel } from "./concurrency.js";
-import { printBanner, createProgressBar, showSummary } from "./reporter.js";
+import {
+  printBanner,
+  createProgressBar,
+  showSummary,
+  logSection,
+  logInfo,
+  logResult,
+  logCategoryDone,
+  logError,
+} from "./reporter.js";
 import { setupGracefulShutdown } from "./signals.js";
 import type { ProgressState } from "./types.js";
 
@@ -24,11 +32,7 @@ async function main(): Promise<void> {
 
   const statsIniciales = store.stats();
   if (statsIniciales.initial > 0) {
-    console.log(
-      chalk.blue(
-        `ℹ  ${statsIniciales.initial} enlaces ya existentes en "${config.files.output}"`,
-      ),
-    );
+    logInfo("enlaces existentes en", config.files.output);
   }
 
   const browser = await chromium.launch({
@@ -48,35 +52,22 @@ async function main(): Promise<void> {
   });
 
   const pool = await createBrowserPool(browser);
-  console.log(
-    chalk.cyan(
-      `🕵  Pool: ${pool.length} workers concurrentes con UAs distintos\n`,
-    ),
-  );
+  logInfo("Pool:", `${pool.length} workers`);
 
   try {
     for (const urlCategoria of config.categoryUrls) {
-      const { page } = pool[0]!;
-      console.log(
-        chalk.bold(`\n📂 Categoría: ${chalk.underline(urlCategoria)}`),
-      );
+      logSection("Categoría", urlCategoria);
 
       let enlacesDetalle: string[];
       const catProgreso = state.categorias[urlCategoria];
 
       if (catProgreso && catProgreso.enlacesDetalle.length > 0) {
         enlacesDetalle = catProgreso.enlacesDetalle;
-        console.log(
-          chalk.blue(
-            `ℹ  ${enlacesDetalle.length} URLs en caché — se omite el scraping de la página de categoría`,
-          ),
-        );
+        logInfo("URLs en caché", enlacesDetalle.length);
       } else {
-        enlacesDetalle = await extractDetailUrls(page, urlCategoria);
+        enlacesDetalle = await extractDetailUrls(pool[0]!.page, urlCategoria);
         if (enlacesDetalle.length === 0) {
-          console.log(
-            chalk.yellow("⚠  Sin filas en esta categoría, saltando..."),
-          );
+          logInfo("sin filas en esta categoría, saltando");
           continue;
         }
         state.categorias[urlCategoria] = { enlacesDetalle, procesados: {} };
@@ -94,11 +85,7 @@ async function main(): Promise<void> {
       );
 
       if (desdeCache.length > 0) {
-        console.log(
-          chalk.magenta(
-            `⏩ ${desdeCache.length} URLs reutilizadas de otras categorías (sin request al proxy)`,
-          ),
-        );
+        logResult("reused", "", desdeCache.length);
         for (const url of desdeCache) {
           const magnet = state.urlsGlobales[url]!;
           cat.procesados[url] = magnet;
@@ -108,26 +95,21 @@ async function main(): Promise<void> {
       }
 
       if (pendientes.length === 0 && desdeCache.length === 0) {
-        console.log(
-          chalk.green(
-            "✔  Todos los libros de esta categoría ya están procesados",
-          ),
-        );
+        logInfo("todos los libros ya procesados");
         continue;
       }
 
       if (pendientes.length === 0) {
-        console.log(chalk.green("✔  No hay URLs pendientes en esta categoría"));
+        logInfo("no hay URLs pendientes en esta categoría");
         continue;
       }
 
-      console.log(
-        chalk.cyan(
-          `📋 ${pendientes.length} pendientes de ${enlacesDetalle.length} totales (${config.concurrency.maxWorkers} en paralelo)\n`,
-        ),
-      );
+      logInfo("pendientes:", `${pendientes.length} de ${enlacesDetalle.length}`);
+      const barra = createProgressBar(pendientes.length, store.stats().total);
 
-      const barra = createProgressBar(pendientes.length);
+      let catAdded = 0;
+      let catDups = 0;
+      let catErrors = 0;
 
       await runParallel(pool, pendientes, async (slot, url) => {
         const magnet = await extractMagnet(slot, url);
@@ -138,11 +120,7 @@ async function main(): Promise<void> {
           try {
             nuevo = store.add(magnet);
           } catch {
-            process.stdout.write(
-              chalk.red(
-                `\n    ⚠ Error al escribir ${config.files.output}, reintentando...\n`,
-              ),
-            );
+            logResult("error", url);
             store.flush();
             nuevo = true;
           }
@@ -151,23 +129,23 @@ async function main(): Promise<void> {
           state.urlsGlobales[url] = magnet;
           progress.save(state);
 
+          barra.update({ magnets: store.stats().total });
+
           if (nuevo) {
-            process.stdout.write(
-              chalk.green(
-                `\n    ✔ Magnet #${store.stats().total} guardado — ${url}\n`,
-              ),
-            );
+            catAdded++;
           } else {
-            process.stdout.write(chalk.yellow(`\n    ⏭  Duplicado — ${url}\n`));
+            catDups++;
           }
         } else {
-          process.stdout.write(chalk.red(`\n    ✘ Sin magnet  — ${url}\n`));
+          catErrors++;
+          logResult("error", url);
         }
 
         await randomDelay();
       });
 
       barra.stop();
+      logCategoryDone(urlCategoria, catAdded, catDups, catErrors);
     }
 
     for (const { context } of pool) {
@@ -176,7 +154,7 @@ async function main(): Promise<void> {
 
     showSummary(store.stats(), config.files.output);
   } catch (error) {
-    console.error(chalk.red("\n✘ Error general:"), error);
+    logError("Error general", error);
     store.flush();
     progress.save(state);
   } finally {
@@ -185,6 +163,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(chalk.red("Fatal error:"), error);
+  logError("Fatal", error);
   process.exit(1);
 });

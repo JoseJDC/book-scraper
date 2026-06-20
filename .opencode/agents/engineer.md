@@ -3,7 +3,9 @@ description: Creates detailed plans for project work using all available skills
 mode: primary
 temperature: 0.1
 permission:
-  edit: deny
+  edit:
+    "*": deny
+    "*audit*.md": allow
   read: allow
   glob: allow
   grep: allow
@@ -14,9 +16,6 @@ permission:
     "npm *": allow
     "npx playwright *": allow
     "npx skills *": allow
-    "Get-ChildItem *": allow
-    "cat *": allow
-    "type *": allow
   task: allow
   webfetch: allow
   question: allow

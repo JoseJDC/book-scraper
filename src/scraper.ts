@@ -1,7 +1,11 @@
 import type { BrowserSlot } from "./types.js";
 import { config } from "./config.js";
+import { logResult } from "./reporter.js";
 
-export async function randomDelay(min = config.delays.randomMin, max = config.delays.randomMax): Promise<void> {
+export async function randomDelay(
+  min = config.delays.randomMin,
+  max = config.delays.randomMax,
+): Promise<void> {
   const ms = Math.floor(Math.random() * (max - min + 1)) + min;
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -24,8 +28,10 @@ export async function extractMagnet(
     } catch {
       if (intento < config.concurrency.maxRetries) {
         const espera = config.concurrency.retryBaseDelayMs * (intento + 1);
-        process.stdout.write(
-          `\n    ↺ Reintento ${intento + 1}/${config.concurrency.maxRetries} en ${espera / 1000}s — ${urlDetalle}\n`,
+        logResult(
+          "retry",
+          urlDetalle,
+          `${intento + 1}/${config.concurrency.maxRetries} ${espera / 1000}s`,
         );
         await new Promise<void>((r) => setTimeout(r, espera));
       }
@@ -60,7 +66,9 @@ export async function extractDetailUrls(
         return idioma.toLowerCase().includes("español");
       })
       .map((fila) => {
-        const enlace = fila.querySelector("td.negrita.pad_l_2 a") as HTMLAnchorElement | null;
+        const enlace = fila.querySelector(
+          "td.negrita.pad_l_2 a",
+        ) as HTMLAnchorElement | null;
         return enlace?.href;
       })
       .filter((url): url is string => !!url);
